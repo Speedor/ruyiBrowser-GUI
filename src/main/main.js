@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, Menu } = require('electron')
 const path = require('path')
 const fs = require('fs')
+const os = require('os')
 const https = require('https')
 const http = require('http')
 const { spawn } = require('child_process')
@@ -226,7 +227,7 @@ function registerIpcHandlers() {
         }
 
         // 确保环境文件是最新的（启动前同步覆盖写一次）
-        writeEnvFiles(env, proxyOverride)
+        await writeEnvFiles(env, proxyOverride)
 
         const envDir = getEnvDir(env.id)
         const fpfilePath = path.join(envDir, 'fpfile.txt')
@@ -362,7 +363,7 @@ function registerIpcHandlers() {
     return db.prepare('SELECT * FROM environments WHERE id = ?').get(id) || null
   })
 
-  ipcMain.handle('ruyi:db-update-env', (_event, { id, env }) => {
+  ipcMain.handle('ruyi:db-update-env', async (_event, { id, env }) => {
     db.prepare(`
       UPDATE environments SET
         name=@name, remark=@remark,
@@ -382,11 +383,11 @@ function registerIpcHandlers() {
       WHERE id=@id
     `).run({ ...env, id })
     const updatedEnv = db.prepare('SELECT * FROM environments WHERE id = ?').get(id)
-    writeEnvFiles(updatedEnv)
+    await writeEnvFiles(updatedEnv)
     return { ok: true }
   })
 
-  ipcMain.handle('ruyi:db-create-env', (_event, env) => {
+  ipcMain.handle('ruyi:db-create-env', async (_event, env) => {
     const stmt = db.prepare(`
       INSERT INTO environments (
         name, remark,
@@ -412,7 +413,7 @@ function registerIpcHandlers() {
     `)
     const info = stmt.run(env)
     const newEnv = db.prepare('SELECT * FROM environments WHERE id = ?').get(info.lastInsertRowid)
-    writeEnvFiles(newEnv)
+    await writeEnvFiles(newEnv)
     return { ok: true, id: info.lastInsertRowid }
   })
 
@@ -477,7 +478,7 @@ function registerIpcHandlers() {
     return { width, height }
   })
 
-  ipcMain.handle('ruyi:preview-fpfile', (_event, env) => {
+  ipcMain.handle('ruyi:preview-fpfile', async (_event, env) => {
     // 前端传来 camelCase，转成 buildFpfileLines 期望的 snake_case
     const row = {
       timezone:               env.timezone,
@@ -502,6 +503,7 @@ function registerIpcHandlers() {
       screen_h:               env.screenH,
       webdriver:              env.webdriver,
       proxy_type:             env.proxyType,
+      proxy_host:             env.proxyHost,
       proxy_user:             env.proxyUser,
       proxy_pass:             env.proxyPass,
       webrtc_mode:            env.webrtcMode,
@@ -510,7 +512,9 @@ function registerIpcHandlers() {
       public_ipv4:            env.publicIpv4,
       public_ipv6:            env.publicIpv6,
     }
-    return buildFpfileLines(row).join('\n')
+    // 与启动路径一致：'ip' 模式先解析成具体值再展示
+    const resolved = await resolveGeoFields(row)
+    return buildFpfileLines(resolved).join('\n')
   })
 
   ipcMain.handle('ruyi:inspect-env-files', (_event, envId) => {
@@ -646,16 +650,72 @@ function getFoxprintInstallerPath() {
 }
 
 function resolveInstalledFoxprintPath() {
-  const exePath = 'C:\\Program Files\\Mozilla Firefox\\firefox.exe'
-  return fs.existsSync(exePath) ? exePath : null
+  // 按优先级探测：显式环境变量 > 应用数据目录中用户放置的运行时 > ruyiPage 托管内核 > 旧安装包默认路径
+  // 注意旧安装包路径可能是原版 Firefox（无指纹补丁），放最后兜底
+  const candidates = [
+    process.env.FOXPRINT_PATH,
+    getDataDir('foxprint', 'firefox.exe'),
+    ...findRuyipageRuntimeExes(),
+  ]
+  if (process.platform === 'win32') {
+    candidates.push('C:\\Program Files\\Mozilla Firefox\\firefox.exe')
+  }
+  return candidates.find(p => p && fs.existsSync(p)) || null
 }
 
-function writeEnvFiles(env, proxyOverride = null) {
+// ruyiPage 托管内核目录：<cache>/ruyipage/browsers/firefox-<版本>/firefox/firefox.exe，取最新版本优先
+function findRuyipageRuntimeExes() {
+  const exeName = process.platform === 'win32' ? 'firefox.exe' : 'firefox'
+  const bases = [
+    process.env.LOCALAPPDATA,
+    path.join(os.homedir(), '.local', 'share'),
+    path.join(os.homedir(), 'Library', 'Application Support'),
+  ]
+  const exes = []
+  for (const base of bases) {
+    if (!base) continue
+    const browsersDir = path.join(base, 'ruyipage', 'browsers')
+    if (!fs.existsSync(browsersDir)) continue
+    const dirs = fs.readdirSync(browsersDir, { withFileTypes: true })
+      .filter(d => d.isDirectory() && d.name.startsWith('firefox-'))
+      .map(d => d.name)
+      .sort()
+      .reverse()
+    for (const name of dirs) {
+      exes.push(path.join(browsersDir, name, 'firefox', exeName))
+    }
+  }
+  return exes
+}
+
+// 'ip'/'real' 是界面层的模式标记而非合法 fpfile 值：
+// 内核只认具体 IANA 时区/语言标签，直写哨兵会触发 MOZ_RELEASE_ASSERT 崩溃
+const GEO_SENTINELS = new Set(['ip', 'real'])
+
+// 将 'ip' 模式解析成具体值；'real' 或查询失败则返回空 → 字段不写入，内核用系统真实值
+async function resolveGeoFields(env) {
+  let timezone = GEO_SENTINELS.has(env.timezone) ? '' : env.timezone
+  let language = GEO_SENTINELS.has(env.language) ? '' : env.language
+  if (env.timezone === 'ip' || env.language === 'ip') {
+    try {
+      // 有代理时查代理出口 IP，与前端「根据IP设置」一致
+      const ip = env.proxy_type !== 'none' && env.proxy_host ? env.proxy_host : ''
+      const geo = await queryIp(ip)
+      if (env.timezone === 'ip' && geo.timezone) timezone = geo.timezone
+      if (env.language === 'ip' && geo.suggestedLanguage) language = geo.suggestedLanguage
+    } catch (_) {
+      // 查询失败退化为系统值，避免崩溃
+    }
+  }
+  return { ...env, timezone, language }
+}
+
+async function writeEnvFiles(env, proxyOverride = null) {
   const dir = getEnvDir(env.id)
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
 
   // 写 fpfile.txt
-  const lines = buildFpfileLines(env)
+  const lines = buildFpfileLines(await resolveGeoFields(env))
   fs.writeFileSync(path.join(dir, 'fpfile.txt'), lines.join('\n'), 'utf8')
 
   // 写 user.js（代理配置）
@@ -875,8 +935,10 @@ function fetchJson(url) {
 function buildFpfileLines(env) {
   const lines = []
   const add = (key, val) => { if (val !== null && val !== undefined && val !== '') lines.push(`${key}:${val}`) }
-  add('timezone', env.timezone)
-  add('language', env.language)
+  // 兜底过滤模式哨兵：正常路径已由 resolveGeoFields 解析，防其他调用方直写崩溃
+  const sane = v => GEO_SENTINELS.has(v) ? '' : v
+  add('timezone', sane(env.timezone))
+  add('language', sane(env.language))
   add('font_system', env.font_system)
   add('useragent', env.user_agent)
   add('canvas', env.canvas_seed)

@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.5.11
+
+### fix: fpfile 直写 `ip`/`real` 哨兵导致内核启动崩溃
+
+- `src/main/main.js`：
+  - 环境时区/语言选择「基于 IP」或「真实」时，数据库保存的是 `ip`/`real` 字面量，原样写入 fpfile 会触发内核 `MOZ_RELEASE_ASSERT` 崩溃（内核只接受具体 IANA 时区与语言标签）
+  - 新增 `resolveGeoFields()`：`ip` 模式启动/保存前调用 `queryIp()`（沿用前端「根据IP设置」的 ipQuery 模块）解析成具体时区与语言；`real` 或查询失败则该字段不写入，内核回落系统真实值
+  - `buildFpfileLines()` 增加兜底过滤，任何路径都不会再把哨兵写进 fpfile
+  - `writeEnvFiles()` 改为 async，启动/创建/更新环境时统一走解析；`ruyi:preview-fpfile` 预览同样先解析，预览内容与实际启动一致
+
+### fix: foxprint 浏览器路径硬编码，找不到用户手动放置的运行时
+
+- `src/main/main.js`：`resolveInstalledFoxprintPath()` 按优先级探测多个候选：
+  1. `FOXPRINT_PATH` 环境变量（显式指定）
+  2. 应用数据目录 `data/foxprint/firefox.exe`（用户手动放置的完整运行时）
+  3. ruyiPage 托管内核 `%LOCALAPPDATA%\ruyipage\browsers\firefox-*/firefox/firefox.exe`（多版本取最新）
+  4. `C:\Program Files\Mozilla Firefox\firefox.exe`（旧安装包默认路径，放最后，避免误绑原版 Firefox）
+
 ## v0.5.10
 
 ### fix: 锁定 foxprint 下载至 firefox-151 release

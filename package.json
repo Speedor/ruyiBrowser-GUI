@@ -1,6 +1,6 @@
 {
   "name": "ruyipage-electron",
-  "version": "0.5.10",
+  "version": "0.5.11",
   "description": "ruyiPage 图形化管理工具 - 基于Electron的ruyipage GUI封装",
   "main": "src/main/main.js",
   "scripts": {
