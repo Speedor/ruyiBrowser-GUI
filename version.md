@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.5.12
+
+### feat: 接通地理位置（geolocation）配置链路
+
+- **背景**：指纹配置里「地理位置」的 基于IP/自定义/禁止 三个模式此前只有界面没有后端接线——`buildEnv()` 不提交、数据库无列、fpfile 不写，选择不生效
+- `src/main/main.js`：
+  - 数据库新增 `geo_mode`、`geo_lat`、`geo_lon`、`geo_permission` 四列；`requiredColumns` 迁移兼容旧库，老环境默认 `disabled`（禁止定位，比内核默认的真实定位更安全）
+  - `resolveGeoFields()` 扩展：`geo_mode='ip'` 时复用 `queryIp()` 解析经纬度（有代理查代理出口；pconline 源无经纬度时自动降级）
+  - `buildFpfileLines()` 新增 `geolocation.*` 整组输出，键名与校验对齐 ruyiPage `builder.py`：`enabled`/`latitude`/`longitude`/`accuracy:15000`/`altitude:null`/`altitudeAccuracy:null`/`heading:null`/`speed:null`/`timestamp:now`/`permission`
+  - `parseGeoCoord()` 严格校验：lat [-90,90]、lon [-180,180]，非有限数/越界一律不写
+  - 坐标非法、ip 解析失败、模式为「禁止」时写 `geolocation.enabled:false + permission:denied`，宁可禁用也不回落真实地理位置造成泄漏
+  - 权限映射：询问→`prompt`、允许→`granted`、拒绝→`denied`
+- `src/renderer/views/environment/create/index.vue`：`buildEnv()` 提交 geo 四字段；编辑回填；fpfile 预览「地区与语言」过滤器纳入 `geolocation.` 前缀
+- `src/renderer/views/environment/create/TabFingerprint.vue`：地理位置行补权限下拉（允许/询问/拒绝），非「禁止」模式可见；表单默认 `allow`（授权直接返回坐标，避免弹权限框）
+
 ## v0.5.11
 
 ### fix: fpfile 直写 `ip`/`real` 哨兵导致内核启动崩溃

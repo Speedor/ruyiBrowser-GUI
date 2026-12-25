@@ -96,7 +96,7 @@ const fpfileLines = ref(null)
 const previewFilter = ref('all')
 
 const FILTER_PREFIXES = {
-  region:   ['timezone:', 'language:', 'speech.'],
+  region:   ['timezone:', 'language:', 'speech.', 'geolocation.'],
   webgl:    ['webgl.'],
   hardware: ['canvas:', 'hardwareConcurrency:', 'width:', 'height:', 'font_system:', 'useragent:', 'webdriver:'],
   proxy:    ['httpauth.'],
@@ -132,7 +132,7 @@ const form = ref({
   // 时区
   timezoneMode: 'ip', timezone: '',
   // 地理位置
-  geoMode: 'ip', geoLat: '', geoLon: '', geoPermission: 'ask',
+  geoMode: 'ip', geoLat: '', geoLon: '', geoPermission: 'allow',
   // 语言
   languageMode: 'ip', language: '',
   // 界面语言
@@ -206,6 +206,10 @@ function buildEnv() {
     publicIpv6: form.value.publicIpv6 || '',
     timezone: form.value.timezoneMode === 'custom' ? form.value.timezone : form.value.timezoneMode,
     language: form.value.languageMode === 'custom' ? form.value.language : form.value.languageMode,
+    geoMode: form.value.geoMode,
+    geoLat: form.value.geoLat,
+    geoLon: form.value.geoLon,
+    geoPermission: form.value.geoPermission,
     fontSystem: form.value.fontSystem,
     userAgent: form.value.userAgent,
     canvasSeed: form.value.canvasSeed ?? null,
@@ -295,6 +299,11 @@ onMounted(async () => {
     form.value.languageMode = 'custom'
     form.value.language = lang
   }
+  // 回填地理位置
+  form.value.geoMode = row.geo_mode || 'disabled'
+  form.value.geoLat = row.geo_lat || ''
+  form.value.geoLon = row.geo_lon || ''
+  form.value.geoPermission = row.geo_permission || 'allow'
   // 回填基础
   form.value.name       = row.name || ''
   form.value.remark     = row.remark || ''

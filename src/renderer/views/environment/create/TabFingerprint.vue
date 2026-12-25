@@ -45,6 +45,12 @@
               <input v-model="form.geoLat" type="text" class="field-input" placeholder="纬度 31.2304" />
               <input v-model="form.geoLon" type="text" class="field-input" placeholder="经度 121.4737" />
             </template>
+            <select v-if="form.geoMode !== 'disabled'" v-model="form.geoPermission"
+              class="field-input" style="width:auto;min-width:96px" title="定位权限">
+              <option value="allow">允许</option>
+              <option value="ask">询问</option>
+              <option value="deny">拒绝</option>
+            </select>
           </div>
         </div>
       </div>

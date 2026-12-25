@@ -47,6 +47,10 @@ function initDatabase() {
       public_ipv6 TEXT DEFAULT '',
       timezone    TEXT DEFAULT '',
       language    TEXT DEFAULT '',
+      geo_mode        TEXT DEFAULT 'disabled',
+      geo_lat         TEXT DEFAULT '',
+      geo_lon         TEXT DEFAULT '',
+      geo_permission  TEXT DEFAULT 'allow',
       font_system TEXT DEFAULT '',
       user_agent  TEXT DEFAULT '',
       canvas_seed INTEGER,
@@ -72,6 +76,10 @@ function initDatabase() {
 
   // 兼容旧版本数据库：CREATE TABLE IF NOT EXISTS 不会给已有表补新列
   const requiredColumns = {
+    geo_mode: 'TEXT DEFAULT \'disabled\'',
+    geo_lat: 'TEXT DEFAULT \'\'',
+    geo_lon: 'TEXT DEFAULT \'\'',
+    geo_permission: 'TEXT DEFAULT \'allow\'',
     webgl_version: 'TEXT DEFAULT \'\'',
     webgl_glsl_version: 'TEXT DEFAULT \'\'',
     webgl_max_cube_map: 'INTEGER',
@@ -371,7 +379,9 @@ function registerIpcHandlers() {
         proxy_user=@proxyUser, proxy_pass=@proxyPass,
         webrtc_mode=@webrtcMode, local_ipv4=@localIpv4, local_ipv6=@localIpv6,
         public_ipv4=@publicIpv4, public_ipv6=@publicIpv6,
-        timezone=@timezone, language=@language, font_system=@fontSystem,
+        timezone=@timezone, language=@language,
+        geo_mode=@geoMode, geo_lat=@geoLat, geo_lon=@geoLon, geo_permission=@geoPermission,
+        font_system=@fontSystem,
         user_agent=@userAgent, canvas_seed=@canvasSeed,
         webgl_vendor=@webglVendor, webgl_renderer=@webglRenderer,
         webgl_version=@webglVersion, webgl_glsl_version=@webglGlslVersion,
@@ -393,7 +403,8 @@ function registerIpcHandlers() {
         name, remark,
         proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass,
         webrtc_mode, local_ipv4, local_ipv6, public_ipv4, public_ipv6,
-        timezone, language, font_system, user_agent,
+        timezone, language, geo_mode, geo_lat, geo_lon, geo_permission,
+        font_system, user_agent,
         canvas_seed, webgl_vendor, webgl_renderer, webgl_version, webgl_glsl_version,
         webgl_unmasked_vendor, webgl_unmasked_renderer, webgl_max_texture,
         webgl_max_cube_map, webgl_max_texture_units, webgl_max_vertex_attribs,
@@ -403,7 +414,8 @@ function registerIpcHandlers() {
         @name, @remark,
         @proxyType, @proxyHost, @proxyPort, @proxyUser, @proxyPass,
         @webrtcMode, @localIpv4, @localIpv6, @publicIpv4, @publicIpv6,
-        @timezone, @language, @fontSystem, @userAgent,
+        @timezone, @language, @geoMode, @geoLat, @geoLon, @geoPermission,
+        @fontSystem, @userAgent,
         @canvasSeed, @webglVendor, @webglRenderer, @webglVersion, @webglGlslVersion,
         @webglUnmaskedVendor, @webglUnmaskedRenderer, @webglMaxTexture,
         @webglMaxCubeMapTextureSize, @webglMaxTextureImageUnits, @webglMaxVertexAttribs,
@@ -506,6 +518,10 @@ function registerIpcHandlers() {
       proxy_host:             env.proxyHost,
       proxy_user:             env.proxyUser,
       proxy_pass:             env.proxyPass,
+      geo_mode:               env.geoMode,
+      geo_lat:                env.geoLat,
+      geo_lon:                env.geoLon,
+      geo_permission:         env.geoPermission,
       webrtc_mode:            env.webrtcMode,
       local_ipv4:             env.localIpv4,
       local_ipv6:             env.localIpv6,
@@ -692,22 +708,37 @@ function findRuyipageRuntimeExes() {
 // 内核只认具体 IANA 时区/语言标签，直写哨兵会触发 MOZ_RELEASE_ASSERT 崩溃
 const GEO_SENTINELS = new Set(['ip', 'real'])
 
+// 界面权限选项 → 内核 geolocation.permission 合法值
+const GEO_PERMISSION_MAP = { ask: 'prompt', allow: 'granted', deny: 'denied' }
+
+// 坐标严格校验：非有限数/越界返回 null，绝不写非法值进 fpfile（同 timezone 崩溃原因）
+function parseGeoCoord(raw, min, max) {
+  const n = typeof raw === 'number' ? raw : parseFloat(String(raw ?? '').trim())
+  return Number.isFinite(n) && n >= min && n <= max ? n : null
+}
+
 // 将 'ip' 模式解析成具体值；'real' 或查询失败则返回空 → 字段不写入，内核用系统真实值
 async function resolveGeoFields(env) {
   let timezone = GEO_SENTINELS.has(env.timezone) ? '' : env.timezone
   let language = GEO_SENTINELS.has(env.language) ? '' : env.language
-  if (env.timezone === 'ip' || env.language === 'ip') {
+  let geoLat = env.geo_lat
+  let geoLon = env.geo_lon
+  if (env.timezone === 'ip' || env.language === 'ip' || env.geo_mode === 'ip') {
     try {
       // 有代理时查代理出口 IP，与前端「根据IP设置」一致
       const ip = env.proxy_type !== 'none' && env.proxy_host ? env.proxy_host : ''
       const geo = await queryIp(ip)
       if (env.timezone === 'ip' && geo.timezone) timezone = geo.timezone
       if (env.language === 'ip' && geo.suggestedLanguage) language = geo.suggestedLanguage
+      if (env.geo_mode === 'ip') {
+        if (geo.lat != null) geoLat = geo.lat
+        if (geo.lon != null) geoLon = geo.lon
+      }
     } catch (_) {
-      // 查询失败退化为系统值，避免崩溃
+      // 查询失败退化为系统值/禁用定位，避免崩溃或泄漏真实地理位置
     }
   }
-  return { ...env, timezone, language }
+  return { ...env, timezone, language, geo_lat: geoLat, geo_lon: geoLon }
 }
 
 async function writeEnvFiles(env, proxyOverride = null) {
@@ -971,6 +1002,31 @@ function buildFpfileLines(env) {
     const regionPart = primaryLang.split('-')[1] || ''
     const speechLines = buildSpeechLines(regionPart.toUpperCase())
     speechLines.forEach(l => lines.push(l))
+  }
+
+  // geolocation：内核要求整组字段齐全，缺省值对齐 ruyiPage builder（accuracy>0、可空字段写 null）
+  // 解析失败/坐标非法时宁可禁用定位，也不回落真实地理位置造成泄漏
+  if (env.geo_mode === 'ip' || env.geo_mode === 'custom') {
+    const lat = parseGeoCoord(env.geo_lat, -90, 90)
+    const lon = parseGeoCoord(env.geo_lon, -180, 180)
+    if (lat !== null && lon !== null) {
+      lines.push('geolocation.enabled:true')
+      lines.push(`geolocation.latitude:${lat}`)
+      lines.push(`geolocation.longitude:${lon}`)
+      lines.push('geolocation.accuracy:15000')
+      lines.push('geolocation.altitude:null')
+      lines.push('geolocation.altitudeAccuracy:null')
+      lines.push('geolocation.heading:null')
+      lines.push('geolocation.speed:null')
+      lines.push('geolocation.timestamp:now')
+      lines.push(`geolocation.permission:${GEO_PERMISSION_MAP[env.geo_permission] || 'granted'}`)
+    } else {
+      lines.push('geolocation.enabled:false')
+      lines.push('geolocation.permission:denied')
+    }
+  } else if (env.geo_mode === 'disabled') {
+    lines.push('geolocation.enabled:false')
+    lines.push('geolocation.permission:denied')
   }
 
   if (env.webrtc_mode === 'disabled') {
